@@ -1,0 +1,103 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import db, flow
+from app.senders import DryRunSender, SendError
+
+T0 = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    path = str(tmp_path / "t.db")
+    db.init_db(path)
+    with db.connect(path) as c:
+        yield c
+
+
+@pytest.fixture
+def biz(conn):
+    b = flow.create_business(conn, "Ace Plumbing", "https://g.page/r/ace/review",
+                             delay_minutes=60, followup_hours=48)
+    return flow.business_by_key(conn, b["api_key"])
+
+
+def test_nothing_sent_before_delay(conn, biz):
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    out = DryRunSender()
+    assert flow.process_due(conn, out, now=T0 + timedelta(minutes=59))["sent"] == 0
+    assert out.outbox == []
+
+
+def test_initial_then_followup_when_no_click(conn, biz):
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    out = DryRunSender()
+    assert flow.process_due(conn, out, now=T0 + timedelta(hours=1))["sent"] == 1
+    assert "Hi Jane" in out.outbox[0]["body"] and "Ace Plumbing" in out.outbox[0]["body"]
+    assert flow.process_due(conn, out, now=T0 + timedelta(hours=49))["sent"] == 1
+    assert out.outbox[1]["body"].startswith("Just a friendly reminder")
+
+
+def test_followup_skipped_after_click(conn, biz):
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    out = DryRunSender()
+    flow.process_due(conn, out, now=T0 + timedelta(hours=1))
+    token = out.outbox[0]["body"].split("/r/")[1].split()[0]
+    assert flow.record_click(conn, token) == "https://g.page/r/ace/review"
+    res = flow.process_due(conn, out, now=T0 + timedelta(hours=49))
+    assert res == {"sent": 0, "skipped": 1, "failed": 0}
+    s = flow.stats(conn, biz["id"])
+    assert s["customers_clicked"] == 1 and s["click_rate"] == 1.0
+
+
+def test_opted_out_number_is_never_texted(conn, biz):
+    flow.opt_out(conn, "+15550001111")
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    out = DryRunSender()
+    assert flow.process_due(conn, out, now=T0 + timedelta(hours=1))["skipped"] == 1
+    assert out.outbox == []
+
+
+def test_send_failure_is_recorded_not_raised(conn, biz):
+    class Broken:
+        def send(self, *a, **k):
+            raise SendError("carrier blocked")
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    assert flow.process_due(conn, Broken(), now=T0 + timedelta(hours=1))["failed"] == 1
+    err = conn.execute("SELECT error FROM messages WHERE status='failed'").fetchone()[0]
+    assert "carrier blocked" in err
+
+
+def test_sms_business_requires_phone(conn, biz):
+    with pytest.raises(ValueError):
+        flow.record_job(conn, biz, "No Phone", email="a@b.com")
+
+
+def test_api_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    with TestClient(main.app) as client:
+        r = client.post("/businesses", headers={"x-admin-key": "admin"},
+                        json={"name": "Ace", "review_url": "https://g.page/r/ace/review"})
+        assert r.status_code == 200
+        bid, key = r.json()["id"], r.json()["api_key"]
+        assert client.post("/businesses", headers={"x-admin-key": "nope"},
+                           json={"name": "X", "review_url": "https://x.com"}).status_code == 401
+        r = client.post("/jobs", headers={"x-api-key": key},
+                        json={"customer_name": "Sam Lee", "phone": "+15550002222"})
+        assert r.status_code == 201
+        assert client.post("/jobs", headers={"x-api-key": "bad"},
+                           json={"customer_name": "S"}).status_code == 401
+        with db.connect() as c:
+            token = c.execute("SELECT token FROM messages WHERE kind='initial'").fetchone()[0]
+        r = client.get(f"/r/{token}", follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"] == "https://g.page/r/ace/review"
+        assert client.get(f"/stats/{bid}?key={key}").json()["customers_clicked"] == 1
+        assert "Ace: review requests" in client.get(f"/report/{bid}?key={key}").text
+        assert client.post("/sms/inbound", data={"From": "+15550002222", "Body": "stop"}).status_code == 200
+        with db.connect() as c:
+            assert c.execute("SELECT COUNT(*) FROM optouts").fetchone()[0] == 1

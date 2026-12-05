@@ -1,0 +1,45 @@
+# ReviewFlow: automated Google review requests for service businesses
+
+When a job is marked complete, ReviewFlow texts (or emails) the customer a link to the business's Google review page. If they don't click, it sends one reminder. The owner gets a one-page results report.
+
+One install serves many client businesses, each with its own API key, so an agency can run it for all its clients.
+
+## What it does
+- **Waits, then asks.** The first request goes out a set time after the job (default 60 minutes).
+- **One reminder, only if needed.** The follow-up (default 48 hours later) is skipped automatically if the customer already clicked.
+- **Tracks clicks.** Every link is unique, so you can see who clicked and whether the first message or the reminder won the click.
+- **Respects opt-outs.** A STOP reply (through the Twilio inbound webhook) blocks all future texts to that number.
+- **Records failures instead of crashing.** A blocked or failed message is saved with its error.
+- **Results report.** `/report/{id}` is a one-page summary the agency can send the owner every month.
+- **No review gating.** Every customer gets the same link to the review page. Google's policies prohibit filtering out unhappy customers.
+
+## Run the demo (no accounts needed)
+```bash
+pip install -r requirements.txt
+python demo.py          # simulates 30 days and writes demo_report.html
+pytest -q               # 7 tests
+```
+The demo numbers are **simulated**. Never present them as real client results.
+
+## Run for real
+```bash
+cp .env.example .env    # fill in values, then export them
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+1. Add a client: `POST /businesses` with header `x-admin-key` and body `{"name": "...", "review_url": "https://g.page/r/.../review"}`. Save the returned `api_key`.
+2. Send completed jobs: `POST /jobs` with header `x-api-key` and body `{"customer_name": "Jane Doe", "phone": "+15551234567"}`. Call this from the client's job software, a Zapier/Make/n8n step, or a simple form.
+3. SMS opt-outs: point the Twilio number's inbound webhook to `POST /sms/inbound`.
+4. Report: `GET /report/{id}?key={api_key}`.
+
+## Before going live in the US
+Business texting from a US local number needs an approved **A2P 10DLC** registration, or carriers block the messages. Use the email channel (`"channel": "email"`) until that is approved.
+
+## Project layout
+```
+app/db.py        SQLite schema and helpers
+app/flow.py      scheduling, sending, click tracking, stats
+app/senders.py   dry-run, Twilio SMS and SMTP email senders
+app/main.py      FastAPI endpoints and background scheduler
+demo.py          30-day simulation for a demo video
+tests/           pytest suite
+```
