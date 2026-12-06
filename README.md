@@ -13,13 +13,23 @@ One install serves many client businesses, each with its own API key, so an agen
 - **Results report.** `/report/{id}` is a one-page summary the agency can send the owner every month.
 - **No review gating.** Every customer gets the same link to the review page. Google's policies prohibit filtering out unhappy customers.
 
-## Run the demo (no accounts needed)
+## Try the demo (no accounts needed)
+The live demo runs one job start to finish (job done → text → reminder → click → report) and shows a simulated 30-day owner report. Nothing is ever sent.
+
+Locally:
 ```bash
 pip install -r requirements.txt
-python demo.py          # simulates 30 days and writes demo_report.html
-pytest -q               # 7 tests
+uvicorn app.main:app    # then open http://localhost:8000
+python demo.py          # prints a simulated 30-day result
+pytest -q               # 8 tests
 ```
 The demo numbers are **simulated**. Never present them as real client results.
+
+## Deploying on Vercel
+The repo deploys to Vercel as is (`index.py` is the entry point). On Vercel the demo pages work fully. For **real clients** on Vercel, two changes are needed first, because serverless functions keep no files and no running process:
+1. Move the database from SQLite to a hosted database (e.g. Vercel Postgres/Neon or Turso).
+2. Replace the background loop with a Vercel Cron job that calls the scheduler every few minutes.
+Until then, run real client installs on an always-on host (Render, Railway, Fly.io or a small VPS).
 
 ## Run for real
 ```bash

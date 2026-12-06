@@ -6,18 +6,27 @@ GET  /r/{token}            (public) tracked link, redirects to the Google review
 POST /sms/inbound          (Twilio) handles STOP replies
 GET  /report/{id}?key=...  (client) one-page results report to send the business owner
 GET  /stats/{id}?key=...   (client) same numbers as JSON
+GET  /                     (public) interactive demo (simulated, nothing is sent)
+GET  /demo/month           (public) simulated 30-day owner report
 """
 import asyncio
 import html
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Form, Header, HTTPException
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, HttpUrl
 
-from . import db, flow
+from . import db, flow, simulate
 from .senders import make_sender
+
+# On Vercel (serverless) only /tmp is writable and no process stays running,
+# so the database goes to /tmp and the background scheduler is off.
+ON_VERCEL = bool(os.getenv("VERCEL"))
+if ON_VERCEL:
+    db.DB_PATH = os.getenv("REVIEWFLOW_DB", "/tmp/reviewflow.db")
+    os.environ.setdefault("RUN_SCHEDULER", "0")
 
 ADMIN_KEY = os.getenv("ADMIN_KEY", "change-me")
 TICK_SECONDS = int(os.getenv("TICK_SECONDS", "30"))
@@ -123,21 +132,103 @@ def get_stats(business_id: int, key: str):
         return flow.stats(conn, business_id)
 
 
-@app.get("/report/{business_id}", response_class=HTMLResponse)
-def report(business_id: int, key: str):
-    biz = _owned(business_id, key)
-    with db.connect() as conn:
-        s = flow.stats(conn, business_id)
-    name = html.escape(biz["name"])
+STYLE = """<style>
+body{font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;
+color:#1d1d1f;line-height:1.5}
+h1{font-size:28px;margin-bottom:4px}.sub{color:#555;margin-top:0}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0}
+.t{border:1px solid #ddd;border-radius:10px;padding:16px}.n{font-size:28px;font-weight:600}
+.l{color:#555;font-size:14px;margin-top:4px}
+.note{background:#fff4d6;padding:8px 12px;border-radius:6px;font-size:14px}
+form{display:grid;gap:10px;border:1px solid #ddd;border-radius:10px;padding:16px;margin:16px 0}
+label{font-weight:600;font-size:14px}input,select{padding:8px;font-size:15px;border:1px solid #bbb;
+border-radius:6px;width:100%;box-sizing:border-box}
+button{padding:10px;font-size:15px;background:#1d1d1f;color:#fff;border:0;border-radius:6px;cursor:pointer}
+.ev{border-left:3px solid #1d1d1f;padding:4px 0 12px 14px;margin-left:6px}
+.when{color:#777;font-size:13px}.what{font-weight:600}.msg{background:#f2f2f7;border-radius:12px;
+padding:10px 12px;margin-top:6px;font-size:15px}a{color:#0057d9}
+</style>"""
+
+
+def _page(title: str, body: str) -> str:
+    return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
+            f'content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>'
+            f"{STYLE}</head><body>{body}</body></html>")
+
+
+def _tiles(s: dict) -> str:
     tiles = [("Jobs completed", s["jobs_completed"]), ("Review requests sent", s["messages_sent"]),
              ("Customers who clicked", s["customers_clicked"]),
              ("Click rate", f"{s['click_rate']:.0%}"),
              ("Clicks won by the reminder", s["clicks_from_followup"])]
     cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'
                     for k, v in tiles)
-    return f"""<!doctype html><html><head><meta charset="utf-8"><title>{name} review report</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;color:#1d1d1f}}
-.g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}}
-.t{{border:1px solid #ddd;border-radius:10px;padding:16px}}.n{{font-size:28px;font-weight:600}}
-.l{{color:#555;font-size:14px;margin-top:4px}}</style></head>
-<body><h1>{name}: review requests</h1><div class="g">{cells}</div></body></html>"""
+    return f'<div class="g">{cells}</div>'
+
+
+@app.get("/report/{business_id}", response_class=HTMLResponse)
+def report(business_id: int, key: str):
+    biz = _owned(business_id, key)
+    with db.connect() as conn:
+        s = flow.stats(conn, business_id)
+    name = html.escape(biz["name"])
+    return _page(f"{biz['name']} review report", f"<h1>{name}: review requests</h1>{_tiles(s)}")
+
+
+# ---------------------------------------------------------------- demo pages
+SIM_NOTE = ('<p class="note">Demo with simulated data. No real messages are sent '
+            "and these are not real client results.</p>")
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return _page("ReviewFlow demo", f"""
+<h1>ReviewFlow</h1>
+<p class="sub">Automated Google review requests for service businesses.</p>
+<p>When a job is finished, ReviewFlow texts the customer a link to the business's Google review
+page. If they don't click, it sends one reminder. The owner gets a simple results report.</p>
+<form method="post" action="/demo">
+  <label for="b">Business name</label>
+  <input id="b" name="business" value="Ace Plumbing" maxlength="60" required>
+  <label for="c">Customer name</label>
+  <input id="c" name="customer" value="Jane Doe" maxlength="60" required>
+  <label for="o">What does the customer do?</label>
+  <select id="o" name="outcome">
+    <option value="first">Clicks the first text</option>
+    <option value="reminder">Ignores it, clicks the reminder</option>
+    <option value="none">Never clicks</option>
+  </select>
+  <button type="submit">Run the demo</button>
+</form>
+<p><a href="/demo/month">See a simulated 30-day report</a> ·
+<a href="https://github.com/YeshwanthReddy1306/ReviewFlow">Code on GitHub</a></p>
+{SIM_NOTE}""")
+
+
+@app.post("/demo", response_class=HTMLResponse)
+def run_demo(request: Request, business: str = Form(...), customer: str = Form(...),
+             outcome: str = Form("first")):
+    business, customer = business.strip()[:60] or "Ace Plumbing", customer.strip()[:60] or "Jane Doe"
+    if outcome not in ("first", "reminder", "none"):
+        outcome = "first"
+    result = simulate.single_job(business, customer, outcome, str(request.base_url).rstrip("/"))
+    items = ""
+    for when, what, detail in result["events"]:
+        detail_html = (f'<div class="msg">{html.escape(detail)}</div>' if "http" in detail
+                       else f"<div>{html.escape(detail)}</div>")
+        items += (f'<div class="ev"><div class="when">{when.strftime("%a %d %b, %H:%M")}</div>'
+                  f'<div class="what">{html.escape(what)}</div>{detail_html}</div>')
+    return _page("ReviewFlow demo run", f"""
+<h1>{html.escape(business)}: one job, start to finish</h1>
+{SIM_NOTE}{items}
+<h2>Results report for this job</h2>{_tiles(result["stats"])}
+<p><a href="/">Run it again</a> · <a href="/demo/month">See a simulated 30-day report</a></p>""")
+
+
+@app.get("/demo/month", response_class=HTMLResponse)
+def demo_month(request: Request):
+    m = simulate.month(str(request.base_url).rstrip("/"))
+    return _page("ReviewFlow 30-day demo report", f"""
+<h1>{html.escape(m["name"])}: review requests, 30 days</h1>
+<p class="sub">The one-page report the business owner receives each month.</p>
+{SIM_NOTE}{_tiles(m["stats"])}<p><a href="/">Back to the demo</a></p>""")

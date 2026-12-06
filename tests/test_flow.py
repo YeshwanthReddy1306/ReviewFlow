@@ -101,3 +101,23 @@ def test_api_end_to_end(tmp_path, monkeypatch):
         assert client.post("/sms/inbound", data={"From": "+15550002222", "Body": "stop"}).status_code == 200
         with db.connect() as c:
             assert c.execute("SELECT COUNT(*) FROM optouts").fetchone()[0] == 1
+
+
+def test_demo_pages(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "demo.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    with TestClient(main.app) as client:
+        assert "Run the demo" in client.get("/").text
+        for outcome, expect, absent in [
+            ("first", "Reminder skipped", "Reminder sent"),
+            ("reminder", "Customer clicked the reminder", "Reminder skipped"),
+            ("none", "No further messages", "Customer clicked"),
+        ]:
+            page = client.post("/demo", data={"business": "Bob's <Pipes>", "customer": "Jane Doe",
+                                              "outcome": outcome}).text
+            assert expect in page and absent not in page
+            assert "Bob&#x27;s &lt;Pipes&gt;" in page and "<Pipes>" not in page
+            assert "simulated data" in page
+        month = client.get("/demo/month").text
+        assert "30 days" in month and "simulated data" in month

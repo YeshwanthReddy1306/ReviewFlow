@@ -15,12 +15,14 @@ class SendError(Exception):
 
 
 class DryRunSender:
-    def __init__(self):
+    def __init__(self, verbose: bool = True):
         self.outbox: list[dict] = []
+        self.verbose = verbose
 
     def send(self, to: str, body: str, subject: str = "") -> None:
         self.outbox.append({"to": to, "subject": subject, "body": body})
-        print(f"[dry-run] to={to} | {body}")
+        if self.verbose:
+            print(f"[dry-run] to={to} | {body}")
 
 
 class TwilioSender:
