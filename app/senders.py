@@ -14,6 +14,18 @@ class SendError(Exception):
     pass
 
 
+class RecipientOptedOut(SendError):
+    """The carrier refused the message because the recipient replied STOP.
+
+    Twilio blocks STOP/UNSUBSCRIBE/CANCEL/END/QUIT on US long codes by itself and
+    rejects later sends with error 21610. The flow treats this as an opt-out so
+    the contact is never tried again, even if our inbound webhook missed the STOP.
+    """
+
+
+TWILIO_OPTED_OUT = 21610
+
+
 class DryRunSender:
     def __init__(self, verbose: bool = True):
         self.outbox: list[dict] = []
@@ -42,6 +54,12 @@ class TwilioSender:
         resp = httpx.post(url, auth=(self.sid, self.token),
                           data={"To": to, "From": self.from_number, "Body": body}, timeout=15)
         if resp.status_code >= 300:
+            try:
+                code = resp.json().get("code")
+            except ValueError:
+                code = None
+            if code == TWILIO_OPTED_OUT:
+                raise RecipientOptedOut(f"Twilio {TWILIO_OPTED_OUT}: recipient has opted out")
             raise SendError(f"Twilio {resp.status_code}: {resp.text[:200]}")
 
 

@@ -121,3 +121,44 @@ def test_demo_pages(tmp_path, monkeypatch):
             assert "simulated data" in page
         month = client.get("/demo/month").text
         assert "30 days" in month and "simulated data" in month
+
+
+def test_carrier_opt_out_21610_marks_contact_and_stops_reminder(conn, biz):
+    from app.senders import RecipientOptedOut
+
+    class CarrierBlocked:
+        calls = 0
+
+        def send(self, *a, **k):
+            CarrierBlocked.calls += 1
+            raise RecipientOptedOut("Twilio 21610: recipient has opted out")
+
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    s = CarrierBlocked()
+    assert flow.process_due(conn, s, now=T0 + timedelta(hours=1)) == {"sent": 0, "skipped": 1, "failed": 0}
+    assert conn.execute("SELECT 1 FROM optouts WHERE phone='+15550001111'").fetchone()
+    # reminder is skipped without even calling the carrier again
+    assert flow.process_due(conn, s, now=T0 + timedelta(hours=49))["skipped"] == 1
+    assert CarrierBlocked.calls == 1
+    # a brand-new job for the same number is never sent either
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0 + timedelta(days=5))
+    flow.process_due(conn, s, now=T0 + timedelta(days=5, hours=1))
+    assert CarrierBlocked.calls == 1
+
+
+def test_twilio_sender_maps_21610(monkeypatch):
+    import httpx
+    from app.senders import RecipientOptedOut, SendError, TwilioSender
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "t")
+    monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15550000000")
+    responses = {"opted": httpx.Response(400, json={"code": 21610, "message": "unsubscribed"}),
+                 "other": httpx.Response(400, json={"code": 21211, "message": "invalid To"}),
+                 "html": httpx.Response(502, text="<html>bad gateway</html>")}
+    sender = TwilioSender()
+    for key, exc in (("opted", RecipientOptedOut), ("other", SendError), ("html", SendError)):
+        monkeypatch.setattr(httpx, "post", lambda *a, _r=responses[key], **k: _r)
+        with pytest.raises(exc) as info:
+            sender.send("+15551112222", "hi")
+        if key != "opted":
+            assert not isinstance(info.value, RecipientOptedOut)

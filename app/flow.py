@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timedelta
 
 from .db import DEFAULT_TEMPLATE, iso, new_token, utcnow
-from .senders import SendError
+from .senders import RecipientOptedOut, SendError
 
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
 
@@ -79,6 +79,14 @@ def process_due(conn, sender, now: datetime | None = None) -> dict:
             conn.execute("UPDATE messages SET status='sent', sent_at=? WHERE id=?",
                          (iso(now), m["id"]))
             counts["sent"] += 1
+        except RecipientOptedOut as exc:
+            # Carrier says this number replied STOP: record the opt-out so the
+            # reminder (and any future job) never tries this number again.
+            if m["phone"]:
+                opt_out(conn, m["phone"], now)
+            conn.execute("UPDATE messages SET status='skipped', error=? WHERE id=?",
+                         (str(exc)[:300], m["id"]))
+            counts["skipped"] += 1
         except SendError as exc:
             conn.execute("UPDATE messages SET status='failed', error=? WHERE id=?",
                          (str(exc)[:300], m["id"]))
