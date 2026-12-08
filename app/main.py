@@ -13,6 +13,7 @@ GET  /demo/month           (public) simulated 30-day owner report
 """
 import asyncio
 import html
+import json
 import os
 from contextlib import asynccontextmanager
 
@@ -256,7 +257,7 @@ page. If they don't click, it sends one reminder. The owner gets a simple result
   </select>
   <button type="submit">Run the demo</button>
 </form>
-<p><a href="/demo/month">See a simulated 30-day report</a> ·
+<p><a href="/voice">Try the voice dispatch line</a> · <a href="/demo/month">See a simulated 30-day report</a> ·
 <a href="https://github.com/YeshwanthReddy1306/ReviewFlow">Code on GitHub</a></p>
 {SIM_NOTE}""")
 
@@ -279,6 +280,47 @@ def run_demo(request: Request, business: str = Form(...), customer: str = Form(.
 {SIM_NOTE}{items}
 <h2>Results report for this job</h2>{_tiles(result["stats"])}
 <p><a href="/">Run it again</a> · <a href="/demo/month">See a simulated 30-day report</a></p>""")
+
+
+VOICE_ASSISTANT_ID = os.getenv("VAPI_ASSISTANT_ID", "4903d6f2-8fa6-43b8-bb72-124c17a86125")
+
+
+@app.get("/voice", response_class=HTMLResponse)
+def voice_demo():
+    """Talk to the Vapi dispatch assistant from the browser. The Vapi *public* key is meant
+    for browser use; set it as VAPI_PUBLIC_KEY. The private key is never used here."""
+    pub = os.getenv("VAPI_PUBLIC_KEY", "")
+    if not pub:
+        return _page("Voice demo", "<h1>Voice demo</h1><p class='note'>Not configured yet: "
+                     "set VAPI_PUBLIC_KEY on the server.</p><p><a href='/'>Back</a></p>")
+    key, aid = json.dumps(pub), json.dumps(VOICE_ASSISTANT_ID)
+    return _page("Voice demo: dispatch line", f"""
+<h1>Voice dispatch line</h1>
+<p class="sub">A field tech phones in to say a job is done. Press the button, allow the
+microphone, and try: <em>"Finished at Jane Doe's"</em>, then give a 10-digit number.</p>
+<p class="note">Demo assistant. It uses your microphone and nothing is saved or sent to a real
+customer. In a real setup the confirmed job goes into ReviewFlow, which schedules the review request.</p>
+<p><button id="b">Start call</button> <span id="s" class="sub"></span></p>
+<div id="log"></div>
+<p><a href="/">Back to the demo</a> · <a href="/demo/month">30-day report</a></p>
+<script type="module">
+import Vapi from "https://esm.sh/@vapi-ai/web";
+const vapi = new Vapi({key});
+const b = document.getElementById("b"), s = document.getElementById("s"), log = document.getElementById("log");
+let on = false;
+function line(who, text) {{
+  const d = document.createElement("div"); d.className = "msg";
+  d.textContent = who + ": " + text; log.appendChild(d);
+}}
+vapi.on("call-start", () => {{ on = true; b.textContent = "End call"; s.textContent = "Listening..."; }});
+vapi.on("call-end", () => {{ on = false; b.textContent = "Start call"; s.textContent = "Call ended."; }});
+vapi.on("error", (e) => {{ s.textContent = "Error: " + (e && e.message ? e.message : "could not start the call"); }});
+vapi.on("message", (m) => {{
+  if (m.type === "transcript" && m.transcriptType === "final")
+    line(m.role === "assistant" ? "Dispatch" : "You", m.transcript);
+}});
+b.onclick = () => {{ if (on) vapi.stop(); else {{ log.innerHTML = ""; s.textContent = "Connecting..."; vapi.start({aid}); }} }};
+</script>""")
 
 
 @app.get("/demo/month", response_class=HTMLResponse)

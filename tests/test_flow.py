@@ -322,3 +322,15 @@ def test_vapi_assistant_body(monkeypatch):
     b = m.body()
     assert b["server"]["url"] == "https://x.example/vapi/webhook/1"
     assert b["model"]["tools"][0]["function"]["name"] == "mark_job_complete"
+
+
+def test_voice_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "vp.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    with TestClient(main.app) as client:
+        monkeypatch.delenv("VAPI_PUBLIC_KEY", raising=False)
+        assert "Not configured" in client.get("/voice").text
+        monkeypatch.setenv("VAPI_PUBLIC_KEY", "pub-123")
+        page = client.get("/voice").text
+        assert '"pub-123"' in page and main.VOICE_ASSISTANT_ID in page and "Start call" in page
