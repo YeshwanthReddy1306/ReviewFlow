@@ -7,6 +7,7 @@ One install serves many client businesses, each with its own API key, so an agen
 ## What it does
 - **Waits, then asks.** The first request goes out a set time after the job (default 60 minutes).
 - **One reminder, only if needed.** The follow-up (default 48 hours later) is skipped automatically if the customer already clicked.
+- **Doesn't nag repeat customers.** If the same customer was already asked by that business within the cooldown window (default 90 days, set per business, 0 turns it off), a new job is recorded but no new request goes out. The API answers `skipped_recent_request`.
 - **Tracks clicks.** Every link is unique, so you can see who clicked and whether the first message or the reminder won the click.
 - **Respects opt-outs.** A STOP reply (through the Twilio inbound webhook) blocks all future texts to that number. If the carrier rejects a send with Twilio error **21610** (the customer already replied STOP), ReviewFlow records the opt-out too, so the reminder and any future request never try that number again.
 - **Records failures instead of crashing.** A blocked or failed message is saved with its error.
@@ -21,7 +22,7 @@ Locally:
 pip install -r requirements.txt
 uvicorn app.main:app    # then open http://localhost:8000
 python demo.py          # prints a simulated 30-day result
-pytest -q               # 10 tests
+pytest -q               # 14 tests
 ```
 The demo numbers are **simulated**. Never present them as real client results.
 

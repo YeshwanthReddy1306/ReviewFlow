@@ -9,12 +9,12 @@ BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
 
 
 def create_business(conn, name, review_url, channel="sms", delay_minutes=60,
-                    followup_hours=48, sms_template=None) -> dict:
+                    followup_hours=48, sms_template=None, cooldown_days=90) -> dict:
     api_key = new_token() + new_token()
     cur = conn.execute(
         "INSERT INTO businesses (name, review_url, api_key, channel, delay_minutes,"
-        " followup_hours, sms_template, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (name, review_url, api_key, channel, delay_minutes, followup_hours,
+        " followup_hours, cooldown_days, sms_template, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (name, review_url, api_key, channel, delay_minutes, followup_hours, cooldown_days,
          sms_template or DEFAULT_TEMPLATE, iso(utcnow())))
     return {"id": cur.lastrowid, "api_key": api_key}
 
@@ -23,17 +23,40 @@ def business_by_key(conn, api_key):
     return conn.execute("SELECT * FROM businesses WHERE api_key = ?", (api_key,)).fetchone()
 
 
+def in_cooldown(conn, business, phone=None, email=None, now: datetime | None = None) -> bool:
+    """True if this customer already got a review request from this business
+    within its cooldown window (repeat customers aren't asked again so soon)."""
+    days = business["cooldown_days"]
+    if not days:
+        return False
+    contact_col, contact = ("phone", phone) if business["channel"] == "sms" else ("email", email)
+    if not contact:
+        return False
+    cutoff = iso((now or utcnow()) - timedelta(days=days))
+    row = conn.execute(
+        f"SELECT 1 FROM jobs j JOIN messages m ON m.job_id = j.id"
+        f" WHERE j.business_id = ? AND j.{contact_col} = ? AND j.completed_at >= ? LIMIT 1",
+        (business["id"], contact, cutoff)).fetchone()
+    return row is not None
+
+
 def record_job(conn, business, customer_name, phone=None, email=None,
                now: datetime | None = None) -> int:
-    """A job was completed: schedule the review request and one follow-up."""
+    """A job was completed: schedule the review request and one follow-up.
+
+    The job is always recorded, but no messages are scheduled if the customer
+    is still inside the business's cooldown window from an earlier request."""
     now = now or utcnow()
     if business["channel"] == "sms" and not phone:
         raise ValueError("phone is required for SMS businesses")
     if business["channel"] == "email" and not email:
         raise ValueError("email is required for email businesses")
+    cooling = in_cooldown(conn, business, phone, email, now)
     job_id = conn.execute(
         "INSERT INTO jobs (business_id, customer_name, phone, email, completed_at)"
         " VALUES (?,?,?,?,?)", (business["id"], customer_name, phone, email, iso(now))).lastrowid
+    if cooling:
+        return job_id
     first_due = now + timedelta(minutes=business["delay_minutes"])
     followup_due = first_due + timedelta(hours=business["followup_hours"])
     for kind, due in (("initial", first_due), ("followup", followup_due)):

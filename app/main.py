@@ -59,6 +59,7 @@ class BusinessIn(BaseModel):
     channel: str = "sms"
     delay_minutes: int = 60
     followup_hours: int = 48
+    cooldown_days: int = 90
     sms_template: str | None = None
 
 
@@ -87,7 +88,8 @@ def add_business(b: BusinessIn):
         raise HTTPException(422, "channel must be sms or email")
     with db.connect() as conn:
         return flow.create_business(conn, b.name, str(b.review_url), b.channel,
-                                    b.delay_minutes, b.followup_hours, b.sms_template)
+                                    b.delay_minutes, b.followup_hours, b.sms_template,
+                                    b.cooldown_days)
 
 
 @app.post("/jobs", status_code=201)
@@ -95,9 +97,13 @@ def add_job(job: JobIn, x_api_key: str = Header(...)):
     biz = client_business(x_api_key)
     with db.connect() as conn:
         try:
+            cooling = flow.in_cooldown(conn, biz, job.phone, job.email)
             job_id = flow.record_job(conn, biz, job.customer_name, job.phone, job.email)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+    if cooling:
+        return {"job_id": job_id, "status": "skipped_recent_request",
+                "detail": f"customer was asked within the last {biz['cooldown_days']} days"}
     return {"job_id": job_id, "status": "scheduled"}
 
 

@@ -162,3 +162,59 @@ def test_twilio_sender_maps_21610(monkeypatch):
             sender.send("+15551112222", "hi")
         if key != "opted":
             assert not isinstance(info.value, RecipientOptedOut)
+
+
+def test_repeat_customer_cooldown(conn, biz):
+    out = DryRunSender(verbose=False)
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    flow.process_due(conn, out, now=T0 + timedelta(hours=1))
+    assert len(out.outbox) == 1
+    # same customer, second job 30 days later: recorded, but no new ask (default 90 days)
+    later = T0 + timedelta(days=30)
+    assert flow.in_cooldown(conn, biz, phone="+15550001111", now=later)
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=later)
+    flow.process_due(conn, out, now=later + timedelta(days=5))
+    assert len(out.outbox) == 2  # only the first job's reminder, nothing new
+    assert flow.stats(conn, biz["id"])["jobs_completed"] == 2
+    # a different customer is not affected
+    assert not flow.in_cooldown(conn, biz, phone="+15550009999", now=later)
+    # after the window passes, they can be asked again
+    much_later = T0 + timedelta(days=91)
+    assert not flow.in_cooldown(conn, biz, phone="+15550001111", now=much_later)
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=much_later)
+    flow.process_due(conn, out, now=much_later + timedelta(hours=1))
+    assert len(out.outbox) == 3
+
+
+def test_cooldown_zero_disables_it(conn):
+    b = flow.create_business(conn, "No Cooldown Co", "https://g.page/r/x/review", cooldown_days=0)
+    biz = flow.business_by_key(conn, b["api_key"])
+    flow.record_job(conn, biz, "Sam", phone="+15550002222", now=T0)
+    assert not flow.in_cooldown(conn, biz, phone="+15550002222", now=T0 + timedelta(days=1))
+
+
+def test_old_database_gets_cooldown_column(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    raw = sqlite3.connect(path)
+    raw.executescript(db.SCHEMA.replace(
+        "    cooldown_days INTEGER NOT NULL DEFAULT 90,    -- no new ask to a repeat customer within this\n", ""))
+    raw.commit(); raw.close()
+    db.init_db(path)
+    with db.connect(path) as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(businesses)")}
+    assert "cooldown_days" in cols
+
+
+def test_api_reports_cooldown_skip(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "cd.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    with TestClient(main.app) as client:
+        key = client.post("/businesses", headers={"x-admin-key": "admin"},
+                          json={"name": "Ace", "review_url": "https://g.page/r/ace/review"}).json()["api_key"]
+        body = {"customer_name": "Sam Lee", "phone": "+15550002222"}
+        assert client.post("/jobs", headers={"x-api-key": key}, json=body).json()["status"] == "scheduled"
+        r = client.post("/jobs", headers={"x-api-key": key}, json=body).json()
+        assert r["status"] == "skipped_recent_request" and "90 days" in r["detail"]

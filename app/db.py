@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS businesses (
     channel TEXT NOT NULL DEFAULT 'sms',          -- sms | email
     delay_minutes INTEGER NOT NULL DEFAULT 60,    -- wait after job completion
     followup_hours INTEGER NOT NULL DEFAULT 48,   -- reminder if no click
+    cooldown_days INTEGER NOT NULL DEFAULT 90,    -- no new ask to a repeat customer within this
     sms_template TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -81,3 +82,6 @@ def connect(path: str | None = None):
 def init_db(path: str | None = None) -> None:
     with connect(path) as conn:
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(businesses)")}
+        if "cooldown_days" not in cols:  # databases created before this column existed
+            conn.execute("ALTER TABLE businesses ADD COLUMN cooldown_days INTEGER NOT NULL DEFAULT 90")
