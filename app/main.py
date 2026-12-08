@@ -2,6 +2,7 @@
 
 POST /businesses           (admin)  add a client business, returns its API key
 POST /jobs                 (client) a job was completed -> review request is scheduled
+POST /vapi/webhook/{id}    (Vapi)   voice dispatch line: tech says job done -> job recorded
 POST /ratings              (client) record the current Google rating + review count
 GET  /r/{token}            (public) tracked link, redirects to the Google review page
 POST /sms/inbound          (Twilio) handles STOP replies
@@ -19,7 +20,7 @@ from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, HttpUrl
 
-from . import db, flow, simulate
+from . import db, flow, simulate, vapi
 from .senders import make_sender
 
 # On Vercel (serverless) only /tmp is writable and no process stays running,
@@ -124,6 +125,19 @@ def add_rating(r: RatingIn, x_api_key: str = Header(...)):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
     return {"status": "recorded"}
+
+
+@app.post("/vapi/webhook/{business_id}")
+async def vapi_webhook(business_id: int, request: Request):
+    """Vapi server URL. Vapi sends the shared secret in the X-Vapi-Secret header."""
+    secret = os.getenv("VAPI_SECRET")
+    if not secret or request.headers.get("x-vapi-secret") != secret:
+        raise HTTPException(401, "bad webhook secret")
+    with db.connect() as conn:
+        biz = conn.execute("SELECT * FROM businesses WHERE id=?", (business_id,)).fetchone()
+        if biz is None:
+            raise HTTPException(404, "unknown business")
+        return vapi.handle(conn, biz, await request.json())
 
 
 @app.get("/r/{token}")

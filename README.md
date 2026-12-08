@@ -43,6 +43,21 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 4. Ratings: `POST /ratings` with header `x-api-key` and body `{"rating": 4.6, "review_count": 59}`. ReviewFlow keeps a snapshot each time, so the report can show the change. Send it weekly from a script, n8n or Zapier (for example from the Google Places API, which needs your own API key), or enter it by hand. The demo's numbers are simulated.
 5. Report: `GET /report/{id}?key={api_key}`.
 
+## Voice dispatch line (Vapi demo)
+A field tech phones a Vapi number and says the job is done. The assistant collects the customer's name and number, confirms them, and calls the `mark_job_complete` tool. Vapi POSTs that to `/vapi/webhook/{business_id}`, ReviewFlow records the job, and the normal review request (and cooldown) applies.
+
+Run it locally (a live call needs a public URL, so use a tunnel such as ngrok):
+```bash
+export VAPI_SECRET=pick-a-long-random-string
+uvicorn app.main:app --port 8000          # terminal 1
+ngrok http 8000                           # terminal 2, copy the https URL
+# create a business first (POST /businesses), then:
+export VAPI_API_KEY=...                   # private key from dashboard.vapi.ai
+export REVIEWFLOW_URL=https://<ngrok-url> REVIEWFLOW_BUSINESS_ID=1
+python scripts/create_vapi_assistant.py   # prints the assistant id
+```
+Open the assistant in the Vapi dashboard and press Talk. Check `GET /stats/{id}` afterwards: `jobs_completed` should be 1. Voice and model names in the script are defaults; change them in the dashboard if your account differs. The webhook shape is covered by tests, but the live Vapi call has not been run by the author yet.
+
 ## Before going live in the US
 Business texting from a US local number needs an approved **A2P 10DLC** registration, or carriers block the messages. Use the email channel (`"channel": "email"`) until that is approved.
 

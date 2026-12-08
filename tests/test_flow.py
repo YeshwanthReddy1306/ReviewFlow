@@ -266,3 +266,59 @@ def test_demo_month_shows_simulated_rating(tmp_path, monkeypatch):
     with TestClient(main.app) as client:
         page = client.get("/demo/month").text
         assert "Google reviews" in page and "4.6 ★" in page and "simulated" in page
+
+
+def _vapi_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "v.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    monkeypatch.setenv("VAPI_SECRET", "s3cret")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    return TestClient(main.app)
+
+
+def _tool_call(args, name="mark_job_complete", as_string=False):
+    import json as _j
+    return {"message": {"type": "tool-calls", "toolCallList": [
+        {"id": "abc123", "type": "function",
+         "function": {"name": name, "arguments": _j.dumps(args) if as_string else args}}]}}
+
+
+def test_vapi_tool_call_records_job_and_replies(tmp_path, monkeypatch):
+    with _vapi_client(tmp_path, monkeypatch) as client:
+        b = client.post("/businesses", headers={"x-admin-key": "admin"},
+                        json={"name": "Ace", "review_url": "https://g.page/r/ace/review"}).json()
+        url, h = f"/vapi/webhook/{b['id']}", {"x-vapi-secret": "s3cret"}
+        r = client.post(url, headers=h, json=_tool_call({"customer_name": "Jane Doe", "phone": "+15550001111"}))
+        res = r.json()["results"][0]
+        assert res["toolCallId"] == "abc123" and "review request" in res["result"]
+        stats = client.get(f"/stats/{b['id']}?key={b['api_key']}").json()
+        assert stats["jobs_completed"] == 1
+        # arguments sent as a JSON string, same customer again -> cooldown message
+        r = client.post(url, headers=h, json=_tool_call(
+            {"customer_name": "Jane Doe", "phone": "+15550001111"}, as_string=True))
+        assert "recently" in r.json()["results"][0]["result"]
+        # missing phone is asked for, not recorded
+        r = client.post(url, headers=h, json=_tool_call({"customer_name": "Sam"}))
+        assert "phone" in r.json()["results"][0]["result"]
+        assert client.get(f"/stats/{b['id']}?key={b['api_key']}").json()["jobs_completed"] == 2
+        # other message types get an empty 200
+        assert client.post(url, headers=h, json={"message": {"type": "end-of-call-report"}}).json() == {}
+
+
+def test_vapi_webhook_rejects_bad_secret(tmp_path, monkeypatch):
+    with _vapi_client(tmp_path, monkeypatch) as client:
+        assert client.post("/vapi/webhook/1", json={}).status_code == 401
+        assert client.post("/vapi/webhook/1", headers={"x-vapi-secret": "no"}, json={}).status_code == 401
+        assert client.post("/vapi/webhook/99", headers={"x-vapi-secret": "s3cret"}, json={}).status_code == 404
+
+
+def test_vapi_assistant_body(monkeypatch):
+    monkeypatch.setenv("REVIEWFLOW_URL", "https://x.example/")
+    monkeypatch.setenv("VAPI_SECRET", "s3cret")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cva", "scripts/create_vapi_assistant.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    b = m.body()
+    assert b["server"]["url"] == "https://x.example/vapi/webhook/1"
+    assert b["model"]["tools"][0]["function"]["name"] == "mark_job_complete"
