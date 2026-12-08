@@ -2,6 +2,7 @@
 
 POST /businesses           (admin)  add a client business, returns its API key
 POST /jobs                 (client) a job was completed -> review request is scheduled
+POST /ratings              (client) record the current Google rating + review count
 GET  /r/{token}            (public) tracked link, redirects to the Google review page
 POST /sms/inbound          (Twilio) handles STOP replies
 GET  /report/{id}?key=...  (client) one-page results report to send the business owner
@@ -69,6 +70,11 @@ class JobIn(BaseModel):
     email: str | None = None
 
 
+class RatingIn(BaseModel):
+    rating: float
+    review_count: int
+
+
 def require_admin(x_admin_key: str = Header(...)):
     if x_admin_key != ADMIN_KEY:
         raise HTTPException(401, "bad admin key")
@@ -105,6 +111,19 @@ def add_job(job: JobIn, x_api_key: str = Header(...)):
         return {"job_id": job_id, "status": "skipped_recent_request",
                 "detail": f"customer was asked within the last {biz['cooldown_days']} days"}
     return {"job_id": job_id, "status": "scheduled"}
+
+
+@app.post("/ratings", status_code=201)
+def add_rating(r: RatingIn, x_api_key: str = Header(...)):
+    """Record the business's current Google rating and review count.
+    Call it weekly from a script, n8n or Zapier (or enter it by hand)."""
+    biz = client_business(x_api_key)
+    with db.connect() as conn:
+        try:
+            flow.record_rating(conn, biz["id"], r.rating, r.review_count)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    return {"status": "recorded"}
 
 
 @app.get("/r/{token}")
@@ -172,13 +191,30 @@ def _tiles(s: dict) -> str:
     return f'<div class="g">{cells}</div>'
 
 
+def _google(g: dict | None) -> str:
+    """Rating block for the owner report. Empty until at least one snapshot exists."""
+    if not g:
+        return ""
+    if g["snapshots"] < 2:
+        return (f'<h2>Google reviews</h2><div class="g"><div class="t"><div class="n">'
+                f'{g["rating"]:.1f} ★</div><div class="l">{g["review_count"]} reviews</div></div></div>')
+    sign = "+" if g["rating_change"] >= 0 else ""
+    tiles = [(f'{g["rating"]:.1f} ★', f'Now ({g["review_count"]} reviews)'),
+             (f'{g["start_rating"]:.1f} ★', f'When we started ({g["start_review_count"]} reviews)'),
+             (f'{sign}{g["rating_change"]:.1f}', "Star change"),
+             (f'{g["reviews_gained"]:+d}', "New reviews")]
+    cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'
+                    for v, k in tiles)
+    return f'<h2>Google reviews</h2><div class="g">{cells}</div>'
+
+
 @app.get("/report/{business_id}", response_class=HTMLResponse)
 def report(business_id: int, key: str):
     biz = _owned(business_id, key)
     with db.connect() as conn:
         s = flow.stats(conn, business_id)
     name = html.escape(biz["name"])
-    return _page(f"{biz['name']} review report", f"<h1>{name}: review requests</h1>{_tiles(s)}")
+    return _page(f"{biz['name']} review report", f"<h1>{name}: review requests</h1>{_tiles(s)}{_google(s["google"])}")
 
 
 # ---------------------------------------------------------------- demo pages
@@ -237,4 +273,6 @@ def demo_month(request: Request):
     return _page("ReviewFlow 30-day demo report", f"""
 <h1>{html.escape(m["name"])}: review requests, 30 days</h1>
 <p class="sub">The one-page report the business owner receives each month.</p>
-{SIM_NOTE}{_tiles(m["stats"])}<p><a href="/">Back to the demo</a></p>""")
+{SIM_NOTE}{_tiles(m["stats"])}{_google(m["stats"]["google"])}
+<p class="note">Star and review numbers are simulated. In real use they come from the
+business's Google profile, recorded weekly.</p><p><a href="/">Back to the demo</a></p>""")

@@ -11,7 +11,7 @@ One install serves many client businesses, each with its own API key, so an agen
 - **Tracks clicks.** Every link is unique, so you can see who clicked and whether the first message or the reminder won the click.
 - **Respects opt-outs.** A STOP reply (through the Twilio inbound webhook) blocks all future texts to that number. If the carrier rejects a send with Twilio error **21610** (the customer already replied STOP), ReviewFlow records the opt-out too, so the reminder and any future request never try that number again.
 - **Records failures instead of crashing.** A blocked or failed message is saved with its error.
-- **Results report.** `/report/{id}` is a one-page summary the agency can send the owner every month.
+- **Results report.** `/report/{id}` is a one-page summary the agency can send the owner every month. It includes the business's Google star rating and review count, and how they changed since the first snapshot.
 - **No review gating.** Every customer gets the same link to the review page. Google's policies prohibit filtering out unhappy customers.
 
 ## Try the demo (no accounts needed)
@@ -40,7 +40,8 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 1. Add a client: `POST /businesses` with header `x-admin-key` and body `{"name": "...", "review_url": "https://g.page/r/.../review"}`. Save the returned `api_key`.
 2. Send completed jobs: `POST /jobs` with header `x-api-key` and body `{"customer_name": "Jane Doe", "phone": "+15551234567"}`. Call this from the client's job software, a Zapier/Make/n8n step, or a simple form.
 3. SMS opt-outs: point the Twilio number's inbound webhook to `POST /sms/inbound`.
-4. Report: `GET /report/{id}?key={api_key}`.
+4. Ratings: `POST /ratings` with header `x-api-key` and body `{"rating": 4.6, "review_count": 59}`. ReviewFlow keeps a snapshot each time, so the report can show the change. Send it weekly from a script, n8n or Zapier (for example from the Google Places API, which needs your own API key), or enter it by hand. The demo's numbers are simulated.
+5. Report: `GET /report/{id}?key={api_key}`.
 
 ## Before going live in the US
 Business texting from a US local number needs an approved **A2P 10DLC** registration, or carriers block the messages. Use the email channel (`"channel": "email"`) until that is approved.

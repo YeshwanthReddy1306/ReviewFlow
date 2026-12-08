@@ -218,3 +218,51 @@ def test_api_reports_cooldown_skip(tmp_path, monkeypatch):
         assert client.post("/jobs", headers={"x-api-key": key}, json=body).json()["status"] == "scheduled"
         r = client.post("/jobs", headers={"x-api-key": key}, json=body).json()
         assert r["status"] == "skipped_recent_request" and "90 days" in r["detail"]
+
+
+def test_rating_summary_tracks_change(conn, biz):
+    assert flow.rating_summary(conn, biz["id"]) is None
+    flow.record_rating(conn, biz["id"], 4.2, 41, now=T0)
+    one = flow.rating_summary(conn, biz["id"])
+    assert one["snapshots"] == 1 and one["rating_change"] == 0 and one["reviews_gained"] == 0
+    flow.record_rating(conn, biz["id"], 4.6, 59, now=T0 + timedelta(days=30))
+    s = flow.rating_summary(conn, biz["id"])
+    assert s["rating"] == 4.6 and s["start_rating"] == 4.2
+    assert s["rating_change"] == 0.4 and s["reviews_gained"] == 18
+    assert flow.stats(conn, biz["id"])["google"]["review_count"] == 59
+
+
+@pytest.mark.parametrize("rating,count", [(0.9, 10), (5.1, 10), (4.5, -1)])
+def test_rating_rejects_bad_values(conn, biz, rating, count):
+    with pytest.raises(ValueError):
+        flow.record_rating(conn, biz["id"], rating, count)
+
+
+def test_api_rating_in_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "rt.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    with TestClient(main.app) as client:
+        b = client.post("/businesses", headers={"x-admin-key": "admin"},
+                        json={"name": "Ace", "review_url": "https://g.page/r/ace/review"}).json()
+        h = {"x-api-key": b["api_key"]}
+        url = f"/report/{b['id']}?key={b['api_key']}"
+        assert "Google reviews" not in client.get(url).text
+        assert client.post("/ratings", headers=h, json={"rating": 7, "review_count": 3}).status_code == 422
+        assert client.post("/ratings", headers={"x-api-key": "nope"},
+                           json={"rating": 4.2, "review_count": 41}).status_code == 401
+        assert client.post("/ratings", headers=h, json={"rating": 4.2, "review_count": 41}).status_code == 201
+        assert "4.2 ★" in client.get(url).text
+        client.post("/ratings", headers=h, json={"rating": 4.6, "review_count": 59})
+        page = client.get(url).text
+        assert "+18" in page and "+0.4" in page
+
+
+def test_demo_month_shows_simulated_rating(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "dm.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    with TestClient(main.app) as client:
+        page = client.get("/demo/month").text
+        assert "Google reviews" in page and "4.6 ★" in page and "simulated" in page

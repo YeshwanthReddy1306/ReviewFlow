@@ -134,6 +134,35 @@ def opt_out(conn, phone, now: datetime | None = None) -> None:
                  (phone, iso(now or utcnow())))
 
 
+def record_rating(conn, business_id, rating, review_count, now: datetime | None = None) -> None:
+    """Store a snapshot of the business's Google rating and review count."""
+    if not 1.0 <= rating <= 5.0:
+        raise ValueError("rating must be between 1 and 5")
+    if review_count < 0:
+        raise ValueError("review_count cannot be negative")
+    conn.execute("INSERT INTO rating_snapshots (business_id, rating, review_count, recorded_at)"
+                 " VALUES (?,?,?,?)", (business_id, rating, review_count, iso(now or utcnow())))
+
+
+def rating_summary(conn, business_id) -> dict | None:
+    """First and latest snapshot, so the report can show the change. None if no snapshots."""
+    rows = conn.execute("SELECT rating, review_count, recorded_at FROM rating_snapshots"
+                        " WHERE business_id=? ORDER BY recorded_at, id", (business_id,)).fetchall()
+    if not rows:
+        return None
+    first, last = rows[0], rows[-1]
+    return {
+        "rating": last["rating"],
+        "review_count": last["review_count"],
+        "start_rating": first["rating"],
+        "start_review_count": first["review_count"],
+        "rating_change": round(last["rating"] - first["rating"], 2),
+        "reviews_gained": last["review_count"] - first["review_count"],
+        "since": first["recorded_at"],
+        "snapshots": len(rows),
+    }
+
+
 def stats(conn, business_id) -> dict:
     jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE business_id=?", (business_id,)).fetchone()[0]
     sent = conn.execute("SELECT COUNT(*) FROM messages m JOIN jobs j ON j.id=m.job_id"
@@ -151,4 +180,5 @@ def stats(conn, business_id) -> dict:
         "customers_clicked": clicked,
         "click_rate": round(clicked / jobs, 3) if jobs else 0.0,
         "clicks_from_followup": via_followup,
+        "google": rating_summary(conn, business_id),
     }

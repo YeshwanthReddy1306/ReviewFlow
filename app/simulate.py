@@ -76,6 +76,7 @@ def month(base_url: str, seed: int = 7) -> dict:
                     done = START + timedelta(days=day, hours=rng.randint(0, 8))
                     flow.record_job(conn, biz, rng.choice(NAMES),
                                     phone=f"+1555{rng.randint(1000000, 9999999)}", now=done)
+            flow.record_rating(conn, biz["id"], 4.2, 41, now=START)
             now = START
             while now < START + timedelta(days=33):
                 before = len(sender.outbox)
@@ -85,4 +86,8 @@ def month(base_url: str, seed: int = 7) -> dict:
                     if rng.random() < (0.25 if reminder else 0.35):
                         flow.record_click(conn, _token(msg["body"]), now=now)
                 now += timedelta(hours=1)
+            st = flow.stats(conn, biz["id"])
+            # Simulated outcome: some clicks turn into published reviews, nudging the average up.
+            gained = round(st["customers_clicked"] * 0.55)
+            flow.record_rating(conn, biz["id"], 4.6, 41 + gained, now=START + timedelta(days=30))
             return {"name": "Ace Plumbing (demo)", "stats": flow.stats(conn, biz["id"])}

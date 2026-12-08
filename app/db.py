@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS clicks (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     clicked_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rating_snapshots (
+    id INTEGER PRIMARY KEY,
+    business_id INTEGER NOT NULL REFERENCES businesses(id),
+    rating REAL NOT NULL,               -- Google star rating, 1.0 to 5.0
+    review_count INTEGER NOT NULL,      -- total Google reviews at that time
+    recorded_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS optouts (
     phone TEXT PRIMARY KEY,
     opted_out_at TEXT NOT NULL
