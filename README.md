@@ -58,6 +58,18 @@ python scripts/create_vapi_assistant.py   # prints the assistant id
 ```
 Open the assistant in the Vapi dashboard and press Talk. Check `GET /stats/{id}` afterwards: `jobs_completed` should be 1. Voice and model names in the script are defaults; change them in the dashboard if your account differs. The webhook shape is covered by tests, but the live Vapi call has not been run by the author yet.
 
+## Hosting for real clients (always-on, with a disk)
+Real jobs need the database to persist and the scheduler (the "send in an hour" loop) to keep running, so use an always-on host with a persistent volume, not Vercel serverless. Railway, Fly.io and Render all work. The repo includes a `Dockerfile`.
+
+Settings (environment variables):
+- `ADMIN_KEY`: a long private value. Creating businesses is refused while it is still `change-me`.
+- `REVIEWFLOW_DB=/data/reviewflow.db`, with a volume mounted at `/data`.
+- `BASE_URL`: the public URL of this service. Review links in messages are built from it.
+- `RUN_SCHEDULER=1`, `SENDER=dryrun` until you are ready to send real messages (then `smtp` or `twilio`).
+- `VAPI_SECRET`: the same value you put in the Vapi tool's server settings.
+
+Run a single instance only. Health check: `GET /health`.
+
 ## Before going live in the US
 Business texting from a US local number needs an approved **A2P 10DLC** registration, or carriers block the messages. Use the email channel (`"channel": "email"`) until that is approved.
 

@@ -334,3 +334,28 @@ def test_voice_page(tmp_path, monkeypatch):
         monkeypatch.setenv("VAPI_PUBLIC_KEY", "pub-123")
         page = client.get("/voice").text
         assert '"pub-123"' in page and main.VOICE_ASSISTANT_ID in page and "Start call" in page
+
+
+def test_health_and_default_admin_key_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "h.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    monkeypatch.delenv("ALLOW_DEFAULT_ADMIN", raising=False)
+    from app import main
+    with TestClient(main.app) as client:
+        assert client.get("/health").json() == {"ok": True}
+        monkeypatch.setattr(main, "ADMIN_KEY", "change-me")
+        body = {"name": "Ace", "review_url": "https://g.page/r/ace/review"}
+        assert client.post("/businesses", headers={"x-admin-key": "change-me"}, json=body).status_code == 503
+        monkeypatch.setattr(main, "ADMIN_KEY", "real-secret")
+        assert client.post("/businesses", headers={"x-admin-key": "real-secret"}, json=body).status_code == 200
+
+
+def test_demo_does_not_change_real_link_base(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "b.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    flow.BASE_URL = "https://real.example"
+    with TestClient(main.app) as client:
+        client.get("/demo/month")
+        client.post("/demo", data={"business": "Ace", "customer": "Jane", "outcome": "first"})
+    assert flow.BASE_URL == "https://real.example"

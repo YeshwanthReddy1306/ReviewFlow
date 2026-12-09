@@ -78,6 +78,8 @@ class RatingIn(BaseModel):
 
 
 def require_admin(x_admin_key: str = Header(...)):
+    if ADMIN_KEY == "change-me" and os.getenv("ALLOW_DEFAULT_ADMIN") != "1":
+        raise HTTPException(503, "set ADMIN_KEY to a private value before creating businesses")
     if x_admin_key != ADMIN_KEY:
         raise HTTPException(401, "bad admin key")
 
@@ -88,6 +90,11 @@ def client_business(key: str):
     if biz is None:
         raise HTTPException(401, "bad API key")
     return biz
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
 
 
 @app.post("/businesses", dependencies=[Depends(require_admin)])

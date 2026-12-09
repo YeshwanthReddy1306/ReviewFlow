@@ -20,7 +20,14 @@ def _token(body: str) -> str:
 
 def single_job(business: str, customer: str, outcome: str, base_url: str) -> dict:
     """Walk one job through the flow. outcome: 'first' | 'reminder' | 'none'."""
-    flow.BASE_URL = base_url
+    saved, flow.BASE_URL = flow.BASE_URL, base_url
+    try:
+        return _single_job(business, customer, outcome)
+    finally:
+        flow.BASE_URL = saved
+
+
+def _single_job(business: str, customer: str, outcome: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "sim.db")
         db.init_db(path)
@@ -61,7 +68,14 @@ def single_job(business: str, customer: str, outcome: str, base_url: str) -> dic
 
 def month(base_url: str, seed: int = 7) -> dict:
     """30 simulated days for a demo plumbing business."""
-    flow.BASE_URL = base_url
+    saved, flow.BASE_URL = flow.BASE_URL, base_url
+    try:
+        return _month(seed)
+    finally:
+        flow.BASE_URL = saved
+
+
+def _month(seed: int) -> dict:
     rng = random.Random(seed)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "month.db")
