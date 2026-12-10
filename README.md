@@ -22,7 +22,7 @@ Locally:
 pip install -r requirements.txt
 uvicorn app.main:app    # then open http://localhost:8000
 python demo.py          # prints a simulated 30-day result
-pytest -q               # 14 tests
+pytest -q               # 26 tests
 ```
 The demo numbers are **simulated**. Never present them as real client results.
 
