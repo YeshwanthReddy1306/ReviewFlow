@@ -359,3 +359,185 @@ def test_demo_does_not_change_real_link_base(tmp_path, monkeypatch):
         client.get("/demo/month")
         client.post("/demo", data={"business": "Ace", "customer": "Jane", "outcome": "first"})
     assert flow.BASE_URL == "https://real.example"
+
+
+# ------------------------------------------------ timing per job type and per job
+
+def _first_due(conn, job_id):
+    row = conn.execute("SELECT due_at FROM messages WHERE job_id=? AND kind='initial'",
+                       (job_id,)).fetchone()
+    return datetime.fromisoformat(row[0])
+
+
+@pytest.fixture
+def painter(conn):
+    b = flow.create_business(conn, "Fresh Coat", "https://g.page/r/fresh/review",
+                             delay_minutes=60, followup_hours=48,
+                             job_type_delays={"Painting": 2880, " deep clean ": 1440})
+    return flow.business_by_key(conn, b["api_key"])
+
+
+def test_job_type_delay_is_used_and_matching_ignores_case(conn, painter):
+    job = flow.record_job(conn, painter, "Jane Doe", phone="+15550001111", now=T0,
+                          job_type="PAINTING")
+    assert _first_due(conn, job) == T0 + timedelta(minutes=2880)
+    job2 = flow.record_job(conn, painter, "Sam Lee", phone="+15550002222", now=T0,
+                           job_type="Deep Clean")
+    assert _first_due(conn, job2) == T0 + timedelta(minutes=1440)
+
+
+def test_unknown_or_missing_job_type_uses_business_default(conn, painter):
+    a = flow.record_job(conn, painter, "Jane Doe", phone="+15550001111", now=T0, job_type="roofing")
+    b = flow.record_job(conn, painter, "Sam Lee", phone="+15550002222", now=T0)
+    assert _first_due(conn, a) == T0 + timedelta(minutes=60)
+    assert _first_due(conn, b) == T0 + timedelta(minutes=60)
+
+
+def test_per_job_override_beats_job_type_delay(conn, painter):
+    # a cold garage in winter: the tech knows paint will cure slowly
+    job = flow.record_job(conn, painter, "Jane Doe", phone="+15550001111", now=T0,
+                          job_type="painting", ask_after_minutes=4320)
+    assert _first_due(conn, job) == T0 + timedelta(minutes=4320)
+    # the reminder follows the real first ask, not the default one
+    due = conn.execute("SELECT due_at FROM messages WHERE job_id=? AND kind='followup'",
+                       (job,)).fetchone()[0]
+    assert datetime.fromisoformat(due) == T0 + timedelta(minutes=4320, hours=48)
+
+
+def test_override_of_zero_means_ask_straight_away(conn, painter):
+    job = flow.record_job(conn, painter, "Jane Doe", phone="+15550001111", now=T0,
+                          job_type="painting", ask_after_minutes=0)
+    assert _first_due(conn, job) == T0
+
+
+def test_bad_delays_are_rejected(conn, painter):
+    with pytest.raises(ValueError):
+        flow.record_job(conn, painter, "Jane Doe", phone="+15550001111", ask_after_minutes=-5)
+    with pytest.raises(ValueError):
+        flow.create_business(conn, "X", "https://x.com", job_type_delays={"painting": -1})
+    with pytest.raises(ValueError):
+        flow.create_business(conn, "X", "https://x.com", job_type_delays={"": 10})
+
+
+def test_job_type_and_override_via_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    with TestClient(main.app) as client:
+        bad = client.post("/businesses", headers={"x-admin-key": "admin"},
+                          json={"name": "Bad", "review_url": "https://g.page/r/b/review",
+                                "job_type_delays": {"painting": -3}})
+        assert bad.status_code == 422
+        r = client.post("/businesses", headers={"x-admin-key": "admin"},
+                        json={"name": "Fresh Coat", "review_url": "https://g.page/r/f/review",
+                              "job_type_delays": {"painting": 2880}})
+        key = r.json()["api_key"]
+        h = {"x-api-key": key}
+        plain = client.post("/jobs", headers=h, json={"customer_name": "A B", "phone": "+15550001111"})
+        assert plain.json()["first_request_in_minutes"] == 60
+        typed = client.post("/jobs", headers=h, json={"customer_name": "C D", "phone": "+15550002222",
+                                                      "job_type": "Painting"})
+        assert typed.json()["first_request_in_minutes"] == 2880
+        over = client.post("/jobs", headers=h, json={"customer_name": "E F", "phone": "+15550003333",
+                                                     "job_type": "painting", "ask_after_minutes": 90})
+        assert over.json()["first_request_in_minutes"] == 90
+        neg = client.post("/jobs", headers=h, json={"customer_name": "G H", "phone": "+15550004444",
+                                                    "ask_after_minutes": -1})
+        assert neg.status_code == 422
+
+
+def test_old_database_gets_new_columns(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    raw = sqlite3.connect(path)
+    raw.executescript("""
+        CREATE TABLE businesses (id INTEGER PRIMARY KEY, name TEXT NOT NULL, review_url TEXT NOT NULL,
+            api_key TEXT NOT NULL UNIQUE, channel TEXT NOT NULL DEFAULT 'sms',
+            delay_minutes INTEGER NOT NULL DEFAULT 60, followup_hours INTEGER NOT NULL DEFAULT 48,
+            sms_template TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE jobs (id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL, customer_name TEXT NOT NULL,
+            phone TEXT, email TEXT, completed_at TEXT NOT NULL);
+        INSERT INTO businesses VALUES (1,'Old Co','https://x.com','k','sms',60,48,'hi {link}','2026-01-01');
+        """)
+    raw.commit()
+    raw.close()
+    db.init_db(path)
+    with db.connect(path) as c:
+        biz = flow.business_by_key(c, "k")
+        assert biz["job_type_delays"] == "{}" and biz["cooldown_days"] == 90
+        job = flow.record_job(c, biz, "Jane Doe", phone="+15550001111", now=T0, job_type="painting")
+        assert _first_due(c, job) == T0 + timedelta(minutes=60)
+
+
+# ------------------------------------------------ delivered / failed / opted out
+
+def test_report_separates_failed_and_opted_out_from_non_engagement(conn, biz):
+    flow.opt_out(conn, "+15550003333")
+    delivered = flow.record_job(conn, biz, "Dee Livered", phone="+15550001111", now=T0)
+    flow.record_job(conn, biz, "Fay Led", phone="+15550002222", now=T0)
+    flow.record_job(conn, biz, "Opt Out", phone="+15550003333", now=T0)
+    flow.record_job(conn, biz, "Dee Livered", phone="+15550001111", now=T0 + timedelta(days=1))  # cooldown
+    flow.record_job(conn, biz, "Pen Ding", phone="+15550004444", now=T0 + timedelta(hours=3))
+
+    class FailsForFay:
+        def __init__(self):
+            self.inner = DryRunSender()
+
+        def send(self, to, body, **kw):
+            if to == "+15550002222":
+                raise SendError("carrier blocked")
+            return self.inner.send(to, body, **kw)
+
+    sender = FailsForFay()
+    flow.process_due(conn, sender, now=T0 + timedelta(hours=1))
+    token = sender.inner.outbox[0]["body"].split("/r/")[1].split()[0]
+    flow.record_click(conn, token)
+
+    s = flow.stats(conn, biz["id"])
+    assert s["jobs_completed"] == 5
+    assert s["customers_reached"] == 1 and s["customers_clicked"] == 1
+    assert s["not_reached"] == {"failed": 1, "opted_out": 1, "asked_recently": 1, "pending": 1}
+    # 1 click out of 1 customer actually reached, not 1 out of 5 jobs
+    assert s["click_rate"] == 1.0
+    assert delivered  # job id exists
+
+
+def test_click_rate_ignores_failed_sends(conn, biz):
+    for i in range(4):
+        flow.record_job(conn, biz, f"Cust {i}", phone=f"+1555000{i:04d}", now=T0)
+
+    class HalfFail:
+        def __init__(self):
+            self.inner, self.n = DryRunSender(), 0
+
+        def send(self, to, body, **kw):
+            self.n += 1
+            if self.n > 2:
+                raise SendError("bad number")
+            return self.inner.send(to, body, **kw)
+
+    s = HalfFail()
+    flow.process_due(conn, s, now=T0 + timedelta(hours=1))
+    token = s.inner.outbox[0]["body"].split("/r/")[1].split()[0]
+    flow.record_click(conn, token)
+    stats = flow.stats(conn, biz["id"])
+    assert stats["customers_reached"] == 2 and stats["not_reached"]["failed"] == 2
+    assert stats["click_rate"] == 0.5          # 1 of the 2 reached, not 1 of 4 jobs
+
+
+def test_report_page_shows_not_reached_section(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("RUN_SCHEDULER", "0")
+    from app import main
+    monkeypatch.setattr(main, "ADMIN_KEY", "admin")
+    with TestClient(main.app) as client:
+        r = client.post("/businesses", headers={"x-admin-key": "admin"},
+                        json={"name": "Ace", "review_url": "https://g.page/r/ace/review"})
+        bid, key = r.json()["id"], r.json()["api_key"]
+        page = client.get(f"/report/{bid}?key={key}").text
+        for label in ("Customers reached", "Customers not reached", "Delivery failed",
+                      "Opted out", "Asked recently, skipped"):
+            assert label in page
+        stats = client.get(f"/stats/{bid}?key={key}").json()
+        assert stats["not_reached"] == {"failed": 0, "opted_out": 0, "asked_recently": 0, "pending": 0}

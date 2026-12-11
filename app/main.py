@@ -63,6 +63,7 @@ class BusinessIn(BaseModel):
     delay_minutes: int = 60
     followup_hours: int = 48
     cooldown_days: int = 90
+    job_type_delays: dict[str, int] = {}   # minutes before the first ask, per job type
     sms_template: str | None = None
 
 
@@ -70,6 +71,8 @@ class JobIn(BaseModel):
     customer_name: str
     phone: str | None = None
     email: str | None = None
+    job_type: str | None = None             # e.g. "painting": uses the business's delay for it
+    ask_after_minutes: int | None = None    # overrides the delay for this one job
 
 
 class RatingIn(BaseModel):
@@ -102,9 +105,12 @@ def add_business(b: BusinessIn):
     if b.channel not in ("sms", "email"):
         raise HTTPException(422, "channel must be sms or email")
     with db.connect() as conn:
-        return flow.create_business(conn, b.name, str(b.review_url), b.channel,
-                                    b.delay_minutes, b.followup_hours, b.sms_template,
-                                    b.cooldown_days)
+        try:
+            return flow.create_business(conn, b.name, str(b.review_url), b.channel,
+                                        b.delay_minutes, b.followup_hours, b.sms_template,
+                                        b.cooldown_days, b.job_type_delays)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/jobs", status_code=201)
@@ -113,13 +119,17 @@ def add_job(job: JobIn, x_api_key: str = Header(...)):
     with db.connect() as conn:
         try:
             cooling = flow.in_cooldown(conn, biz, job.phone, job.email)
-            job_id = flow.record_job(conn, biz, job.customer_name, job.phone, job.email)
+            job_id = flow.record_job(conn, biz, job.customer_name, job.phone, job.email,
+                                     job_type=job.job_type,
+                                     ask_after_minutes=job.ask_after_minutes)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
     if cooling:
         return {"job_id": job_id, "status": "skipped_recent_request",
                 "detail": f"customer was asked within the last {biz['cooldown_days']} days"}
-    return {"job_id": job_id, "status": "scheduled"}
+    return {"job_id": job_id, "status": "scheduled",
+            "first_request_in_minutes": flow.first_ask_delay(
+                biz, job.job_type, job.ask_after_minutes)}
 
 
 @app.post("/ratings", status_code=201)
@@ -204,13 +214,23 @@ def _page(title: str, body: str) -> str:
 
 
 def _tiles(s: dict) -> str:
-    tiles = [("Jobs completed", s["jobs_completed"]), ("Review requests sent", s["messages_sent"]),
+    nr = s["not_reached"]
+    tiles = [("Jobs completed", s["jobs_completed"]),
+             ("Customers reached", s["customers_reached"]),
              ("Customers who clicked", s["customers_clicked"]),
-             ("Click rate", f"{s['click_rate']:.0%}"),
+             ("Click rate (of those reached)", f"{s['click_rate']:.0%}"),
              ("Clicks won by the reminder", s["clicks_from_followup"])]
     cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'
                     for k, v in tiles)
-    return f'<div class="g">{cells}</div>'
+    missed = [("Delivery failed", nr["failed"]), ("Opted out", nr["opted_out"]),
+              ("Asked recently, skipped", nr["asked_recently"]),
+              ("Waiting to send", nr["pending"])]
+    miss_cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'
+                         for k, v in missed)
+    return (f'<div class="g">{cells}</div><h2>Customers not reached</h2>'
+            f'<div class="g">{miss_cells}</div>'
+            '<p class="note">A message that failed to deliver is counted here, '
+            "not as a customer who ignored it.</p>")
 
 
 def _google(g: dict | None) -> str:

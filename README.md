@@ -8,6 +8,8 @@ One install serves many client businesses, each with its own API key, so an agen
 - **Waits, then asks.** The first request goes out a set time after the job (default 60 minutes).
 - **One reminder, only if needed.** The follow-up (default 48 hours later) is skipped automatically if the customer already clicked.
 - **Doesn't nag repeat customers.** If the same customer was already asked by that business within the cooldown window (default 90 days, set per business, 0 turns it off), a new job is recorded but no new request goes out. The API answers `skipped_recent_request`.
+- **Timing that fits the job.** The first ask goes out `delay_minutes` after the job (default 60). Some work needs longer, such as paint that has to cure, so a business can set `job_type_delays`, for example `{"painting": 2880}` (minutes), and send `"job_type": "painting"` with the job. A single job can also carry its own `ask_after_minutes`, which beats everything else (the tech knows this one needs three days). The reminder always follows the real first ask.
+- **Honest reporting.** The owner report separates customers who were *reached* from those who weren't: delivery failed, opted out, asked recently (cooldown), or still waiting. The click rate is clicks as a share of customers reached, so a bad number or a STOP never counts as someone ignoring the request.
 - **Tracks clicks.** Every link is unique, so you can see who clicked and whether the first message or the reminder won the click.
 - **Respects opt-outs.** A STOP reply (through the Twilio inbound webhook) blocks all future texts to that number. If the carrier rejects a send with Twilio error **21610** (the customer already replied STOP), ReviewFlow records the opt-out too, so the reminder and any future request never try that number again.
 - **Records failures instead of crashing.** A blocked or failed message is saved with its error.
@@ -22,7 +24,7 @@ Locally:
 pip install -r requirements.txt
 uvicorn app.main:app    # then open http://localhost:8000
 python demo.py          # prints a simulated 30-day result
-pytest -q               # 26 tests
+pytest -q               # 36 tests
 ```
 The demo numbers are **simulated**. Never present them as real client results.
 
@@ -38,7 +40,7 @@ cp .env.example .env    # fill in values, then export them
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 1. Add a client: `POST /businesses` with header `x-admin-key` and body `{"name": "...", "review_url": "https://g.page/r/.../review"}`. Save the returned `api_key`.
-2. Send completed jobs: `POST /jobs` with header `x-api-key` and body `{"customer_name": "Jane Doe", "phone": "+15551234567"}`. Call this from the client's job software, a Zapier/Make/n8n step, or a simple form.
+2. Send completed jobs: `POST /jobs` with header `x-api-key` and body `{"customer_name": "Jane Doe", "phone": "+15551234567"}`. Optional: `"job_type"` and `"ask_after_minutes"` (see timing above). Call this from the client's job software, a Zapier/Make/n8n step, or a simple form.
 3. SMS opt-outs: point the Twilio number's inbound webhook to `POST /sms/inbound`.
 4. Ratings: `POST /ratings` with header `x-api-key` and body `{"rating": 4.6, "review_count": 59}`. ReviewFlow keeps a snapshot each time, so the report can show the change. Send it weekly from a script, n8n or Zapier (for example from the Google Places API, which needs your own API key), or enter it by hand. The demo's numbers are simulated.
 5. Report: `GET /report/{id}?key={api_key}`.

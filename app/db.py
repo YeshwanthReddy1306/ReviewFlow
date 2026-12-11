@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS businesses (
     delay_minutes INTEGER NOT NULL DEFAULT 60,    -- wait after job completion
     followup_hours INTEGER NOT NULL DEFAULT 48,   -- reminder if no click
     cooldown_days INTEGER NOT NULL DEFAULT 90,    -- no new ask to a repeat customer within this
+    job_type_delays TEXT NOT NULL DEFAULT '{}',   -- JSON: {"painting": 1440, ...} minutes before the first ask
     sms_template TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -26,7 +27,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     customer_name TEXT NOT NULL,
     phone TEXT,
     email TEXT,
-    completed_at TEXT NOT NULL
+    completed_at TEXT NOT NULL,
+    job_type TEXT,                      -- optional label, e.g. "painting"
+    ask_after_minutes INTEGER           -- optional per-job override of the first-ask delay
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -92,3 +95,10 @@ def init_db(path: str | None = None) -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(businesses)")}
         if "cooldown_days" not in cols:  # databases created before this column existed
             conn.execute("ALTER TABLE businesses ADD COLUMN cooldown_days INTEGER NOT NULL DEFAULT 90")
+        if "job_type_delays" not in cols:
+            conn.execute("ALTER TABLE businesses ADD COLUMN job_type_delays TEXT NOT NULL DEFAULT '{}'")
+        job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)")}
+        if "job_type" not in job_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN job_type TEXT")
+        if "ask_after_minutes" not in job_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN ask_after_minutes INTEGER")

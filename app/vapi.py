@@ -33,7 +33,8 @@ def _run(conn, business, call: dict) -> str:
         return "I still need the customer's name and phone number."
     try:
         cooling = flow.in_cooldown(conn, business, phone, None)
-        flow.record_job(conn, business, customer, phone=phone)
+        flow.record_job(conn, business, customer, phone=phone,
+                        job_type=str(a.get("job_type") or "").strip() or None)
     except ValueError as exc:
         return f"Could not log that job: {exc}"
     if cooling:
