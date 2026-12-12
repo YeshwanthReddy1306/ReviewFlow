@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS messages (
     kind TEXT NOT NULL,                 -- initial | followup
     token TEXT NOT NULL UNIQUE,
     due_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',  -- pending | sent | skipped | failed
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | sent | skipped | failed | unknown
     sent_at TEXT,
     error TEXT
 );

@@ -222,7 +222,8 @@ def _tiles(s: dict) -> str:
              ("Clicks won by the reminder", s["clicks_from_followup"])]
     cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'
                     for k, v in tiles)
-    missed = [("Delivery failed", nr["failed"]), ("Opted out", nr["opted_out"]),
+    missed = [("Delivery failed", nr["failed"]), ("Outcome unknown", nr["unknown"]),
+              ("Opted out", nr["opted_out"]),
               ("Asked recently, skipped", nr["asked_recently"]),
               ("Waiting to send", nr["pending"])]
     miss_cells = "".join(f'<div class="t"><div class="n">{v}</div><div class="l">{k}</div></div>'

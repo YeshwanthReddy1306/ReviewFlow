@@ -47,7 +47,7 @@ def test_followup_skipped_after_click(conn, biz):
     token = out.outbox[0]["body"].split("/r/")[1].split()[0]
     assert flow.record_click(conn, token) == "https://g.page/r/ace/review"
     res = flow.process_due(conn, out, now=T0 + timedelta(hours=49))
-    assert res == {"sent": 0, "skipped": 1, "failed": 0}
+    assert res == {"sent": 0, "skipped": 1, "failed": 0, "unknown": 0}
     s = flow.stats(conn, biz["id"])
     assert s["customers_clicked"] == 1 and s["click_rate"] == 1.0
 
@@ -135,7 +135,7 @@ def test_carrier_opt_out_21610_marks_contact_and_stops_reminder(conn, biz):
 
     flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
     s = CarrierBlocked()
-    assert flow.process_due(conn, s, now=T0 + timedelta(hours=1)) == {"sent": 0, "skipped": 1, "failed": 0}
+    assert flow.process_due(conn, s, now=T0 + timedelta(hours=1)) == {"sent": 0, "skipped": 1, "failed": 0, "unknown": 0}
     assert conn.execute("SELECT 1 FROM optouts WHERE phone='+15550001111'").fetchone()
     # reminder is skipped without even calling the carrier again
     assert flow.process_due(conn, s, now=T0 + timedelta(hours=49))["skipped"] == 1
@@ -497,7 +497,7 @@ def test_report_separates_failed_and_opted_out_from_non_engagement(conn, biz):
     s = flow.stats(conn, biz["id"])
     assert s["jobs_completed"] == 5
     assert s["customers_reached"] == 1 and s["customers_clicked"] == 1
-    assert s["not_reached"] == {"failed": 1, "opted_out": 1, "asked_recently": 1, "pending": 1}
+    assert s["not_reached"] == {"failed": 1, "unknown": 0, "opted_out": 1, "asked_recently": 1, "pending": 1}
     # 1 click out of 1 customer actually reached, not 1 out of 5 jobs
     assert s["click_rate"] == 1.0
     assert delivered  # job id exists
@@ -536,8 +536,68 @@ def test_report_page_shows_not_reached_section(tmp_path, monkeypatch):
                         json={"name": "Ace", "review_url": "https://g.page/r/ace/review"})
         bid, key = r.json()["id"], r.json()["api_key"]
         page = client.get(f"/report/{bid}?key={key}").text
-        for label in ("Customers reached", "Customers not reached", "Delivery failed",
+        for label in ("Customers reached", "Customers not reached", "Delivery failed", "Outcome unknown",
                       "Opted out", "Asked recently, skipped"):
             assert label in page
         stats = client.get(f"/stats/{bid}?key={key}").json()
-        assert stats["not_reached"] == {"failed": 0, "opted_out": 0, "asked_recently": 0, "pending": 0}
+        assert stats["not_reached"] == {"failed": 0, "unknown": 0, "opted_out": 0, "asked_recently": 0, "pending": 0}
+
+
+# ------------------------------------------------ timeouts must never become double texts
+
+def test_twilio_timeout_and_5xx_are_unknown_but_4xx_is_a_failure(monkeypatch):
+    import httpx
+    from app.senders import SendError, SendUnknown, TwilioSender
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "t")
+    monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15550000000")
+    sender = TwilioSender()
+
+    def boom(*a, **k):
+        raise httpx.ReadTimeout("slow")
+    monkeypatch.setattr(httpx, "post", boom)
+    with pytest.raises(SendUnknown):
+        sender.send("+15551112222", "hi")
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(503, text="down"))
+    with pytest.raises(SendUnknown):
+        sender.send("+15551112222", "hi")
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(400, json={"code": 21211}))
+    with pytest.raises(SendError) as info:
+        sender.send("+15551112222", "hi")
+    assert not isinstance(info.value, SendUnknown)
+
+
+def test_unknown_send_is_parked_and_never_resent(conn, biz):
+    from app.senders import SendUnknown
+    calls = []
+
+    class TimesOut:
+        def send(self, to, body, **kw):
+            calls.append(to)
+            raise SendUnknown("timeout")
+
+    flow.record_job(conn, biz, "Jane Doe", phone="+15550001111", now=T0)
+    first = flow.process_due(conn, TimesOut(), now=T0 + timedelta(hours=1))
+    assert first["unknown"] == 1 and first["failed"] == 0
+    # scheduler runs again a minute later: the parked message must not be tried again
+    again = flow.process_due(conn, TimesOut(), now=T0 + timedelta(hours=1, minutes=1))
+    assert again == {"sent": 0, "skipped": 0, "failed": 0, "unknown": 0}
+    assert len(calls) == 1
+    status = conn.execute("SELECT status FROM messages WHERE kind='initial'").fetchone()[0]
+    assert status == "unknown"
+
+
+def test_report_counts_unknown_separately_from_failed(conn, biz):
+    from app.senders import SendUnknown
+    flow.record_job(conn, biz, "Una Known", phone="+15550001111", now=T0)
+    flow.record_job(conn, biz, "Fay Led", phone="+15550002222", now=T0)
+
+    class Mixed:
+        def send(self, to, body, **kw):
+            raise SendUnknown("timeout") if to.endswith("1111") else SendError("bad number")
+
+    flow.process_due(conn, Mixed(), now=T0 + timedelta(hours=1))
+    nr = flow.stats(conn, biz["id"])["not_reached"]
+    assert nr["unknown"] == 1 and nr["failed"] == 1

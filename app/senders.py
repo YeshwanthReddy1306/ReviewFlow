@@ -23,6 +23,15 @@ class RecipientOptedOut(SendError):
     """
 
 
+class SendUnknown(SendError):
+    """We cannot tell whether the message left.
+
+    A timeout, a dropped connection or a 5xx can happen after the carrier already
+    accepted the message. The flow records these as 'unknown' and never re-sends
+    them automatically, because a blind retry could text the customer twice.
+    """
+
+
 TWILIO_OPTED_OUT = 21610
 
 
@@ -51,8 +60,14 @@ class TwilioSender:
 
     def send(self, to: str, body: str, subject: str = "") -> None:
         url = f"https://api.twilio.com/2010-04-01/Accounts/{self.sid}/Messages.json"
-        resp = httpx.post(url, auth=(self.sid, self.token),
-                          data={"To": to, "From": self.from_number, "Body": body}, timeout=15)
+        try:
+            resp = httpx.post(url, auth=(self.sid, self.token),
+                              data={"To": to, "From": self.from_number, "Body": body},
+                              timeout=15)
+        except httpx.HTTPError as exc:  # timeout, connection reset, DNS...
+            raise SendUnknown(f"Twilio request did not complete: {type(exc).__name__}") from exc
+        if resp.status_code >= 500:
+            raise SendUnknown(f"Twilio {resp.status_code}: server error, outcome unknown")
         if resp.status_code >= 300:
             try:
                 code = resp.json().get("code")
@@ -80,8 +95,12 @@ class SMTPSender:
                 s.starttls()
                 s.login(self.user, self.password)
                 s.send_message(msg)
+        except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused,
+                smtplib.SMTPAuthenticationError) as exc:
+            raise SendError(str(exc)) from exc  # the server answered: definitely not sent
         except Exception as exc:  # noqa: BLE001
-            raise SendError(str(exc)) from exc
+            # timeout or dropped connection: the server may already have the message
+            raise SendUnknown(f"{type(exc).__name__}: {exc}"[:300]) from exc
 
 
 def make_sender():

@@ -9,7 +9,7 @@ One install serves many client businesses, each with its own API key, so an agen
 - **One reminder, only if needed.** The follow-up (default 48 hours later) is skipped automatically if the customer already clicked.
 - **Doesn't nag repeat customers.** If the same customer was already asked by that business within the cooldown window (default 90 days, set per business, 0 turns it off), a new job is recorded but no new request goes out. The API answers `skipped_recent_request`.
 - **Timing that fits the job.** The first ask goes out `delay_minutes` after the job (default 60). Some work needs longer, such as paint that has to cure, so a business can set `job_type_delays`, for example `{"painting": 2880}` (minutes), and send `"job_type": "painting"` with the job. A single job can also carry its own `ask_after_minutes`, which beats everything else (the tech knows this one needs three days). The reminder always follows the real first ask.
-- **Honest reporting.** The owner report separates customers who were *reached* from those who weren't: delivery failed, opted out, asked recently (cooldown), or still waiting. The click rate is clicks as a share of customers reached, so a bad number or a STOP never counts as someone ignoring the request.
+- **Honest reporting.** The owner report separates customers who were *reached* from those who weren't: delivery failed, opted out, asked recently (cooldown), or still waiting. A send that times out is recorded as *outcome unknown* and is never re-sent automatically, because the carrier may already have accepted it and a blind retry would text the customer twice. The click rate is clicks as a share of customers reached, so a bad number or a STOP never counts as someone ignoring the request.
 - **Tracks clicks.** Every link is unique, so you can see who clicked and whether the first message or the reminder won the click.
 - **Respects opt-outs.** A STOP reply (through the Twilio inbound webhook) blocks all future texts to that number. If the carrier rejects a send with Twilio error **21610** (the customer already replied STOP), ReviewFlow records the opt-out too, so the reminder and any future request never try that number again.
 - **Records failures instead of crashing.** A blocked or failed message is saved with its error.
@@ -24,7 +24,7 @@ Locally:
 pip install -r requirements.txt
 uvicorn app.main:app    # then open http://localhost:8000
 python demo.py          # prints a simulated 30-day result
-pytest -q               # 36 tests
+pytest -q               # 39 tests
 ```
 The demo numbers are **simulated**. Never present them as real client results.
 

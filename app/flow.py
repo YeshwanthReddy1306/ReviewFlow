@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timedelta
 
 from .db import DEFAULT_TEMPLATE, iso, new_token, utcnow
-from .senders import RecipientOptedOut, SendError
+from .senders import RecipientOptedOut, SendError, SendUnknown
 
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
 
@@ -125,7 +125,7 @@ def process_due(conn, sender, now: datetime | None = None) -> dict:
         " JOIN jobs j ON j.id = m.job_id JOIN businesses b ON b.id = j.business_id"
         " WHERE m.status = 'pending' AND m.due_at <= ? ORDER BY m.due_at",
         (iso(now),)).fetchall()
-    counts = {"sent": 0, "skipped": 0, "failed": 0}
+    counts = {"sent": 0, "skipped": 0, "failed": 0, "unknown": 0}
     for m in rows:
         if (m["kind"] == "followup" and _job_clicked(conn, m["job_id"])) or _opted_out(conn, m["phone"]):
             conn.execute("UPDATE messages SET status='skipped' WHERE id=?", (m["id"],))
@@ -150,6 +150,12 @@ def process_due(conn, sender, now: datetime | None = None) -> dict:
             conn.execute("UPDATE messages SET status='skipped', error=? WHERE id=?",
                          (str(exc)[:300], m["id"]))
             counts["skipped"] += 1
+        except SendUnknown as exc:
+            # Might have been delivered. Park it as 'unknown': it is never picked up
+            # again by this loop, so a timeout cannot turn into a double text.
+            conn.execute("UPDATE messages SET status='unknown', error=? WHERE id=?",
+                         (str(exc)[:300], m["id"]))
+            counts["unknown"] += 1
         except SendError as exc:
             conn.execute("UPDATE messages SET status='failed', error=? WHERE id=?",
                          (str(exc)[:300], m["id"]))
@@ -207,7 +213,8 @@ def delivery_summary(conn, business_id) -> dict:
     """Sort every job into one bucket, so non-engagement isn't confused with non-delivery.
 
     delivered      at least one message reached the carrier (customer could have clicked)
-    failed         nothing was delivered and a send failed (bad number, carrier error)
+    failed         nothing was delivered and a send definitely failed (bad number, carrier error)
+    unknown        a send timed out or dropped: it may or may not have gone, so it is not retried
     opted_out      nothing was delivered because the customer had opted out (STOP or 21610)
     asked_recently no request was scheduled: the customer was asked within the cooldown window
     pending        nothing sent yet, a message is still waiting for its time
@@ -216,18 +223,22 @@ def delivery_summary(conn, business_id) -> dict:
         "SELECT COUNT(m.id) AS n,"
         " COALESCE(SUM(m.status = 'sent'), 0) AS sent,"
         " COALESCE(SUM(m.status = 'failed'), 0) AS failed,"
+        " COALESCE(SUM(m.status = 'unknown'), 0) AS unknown,"
         " COALESCE(SUM(m.status = 'pending'), 0) AS pending,"
         " EXISTS (SELECT 1 FROM optouts o WHERE o.phone = j.phone) AS opted"
         " FROM jobs j LEFT JOIN messages m ON m.job_id = j.id"
         " WHERE j.business_id = ? GROUP BY j.id", (business_id,)).fetchall()
-    out = {"delivered": 0, "failed": 0, "opted_out": 0, "asked_recently": 0, "pending": 0}
+    out = {"delivered": 0, "failed": 0, "unknown": 0, "opted_out": 0, "asked_recently": 0,
+           "pending": 0}
     for r in rows:
         if r["sent"]:
             out["delivered"] += 1
-        elif r["failed"]:
-            out["failed"] += 1
         elif r["opted"]:
             out["opted_out"] += 1
+        elif r["unknown"]:
+            out["unknown"] += 1
+        elif r["failed"]:
+            out["failed"] += 1
         elif r["n"] == 0:
             out["asked_recently"] += 1
         elif r["pending"]:
